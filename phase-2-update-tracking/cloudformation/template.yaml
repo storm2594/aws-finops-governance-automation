@@ -1,0 +1,504 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Phase 2 - Resource Update Tracking Automation.
+  Updates UpdatedBy and UpdatedOn tags on any modified AWS resource
+  via CloudTrail + EventBridge + Lambda.
+
+Parameters:
+
+  Environment:
+    Type: String
+    Default: dev
+
+  Project:
+    Type: String
+    Default: FinOpsAutomation
+
+  DeploymentBucket:
+    Type: String
+    Description: S3 bucket containing the Lambda zip package
+
+  LambdaS3Key:
+    Type: String
+    Default: phase-2/update_tracker.zip
+
+Resources:
+
+  # ── IAM Role ───────────────────────────────────────────────────────────────
+
+  UpdateTrackerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "finops-update-tracker-role-${Environment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: UpdateTrackingPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+
+              - Effect: Allow
+                Action: sts:GetCallerIdentity
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [ec2:CreateTags, ec2:DescribeTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [s3:GetBucketTagging, s3:PutBucketTagging]
+                Resource: "*"
+
+              - Effect: Allow
+                Action:
+                  - rds:AddTagsToResource
+                  - rds:ListTagsForResource
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBClusters
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [dynamodb:TagResource, dynamodb:ListTagsOfResource, dynamodb:DescribeTable]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [lambda:TagResource, lambda:ListTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [ecs:TagResource, ecs:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [eks:TagResource, eks:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [elasticache:AddTagsToResource, elasticache:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [redshift:CreateTags, redshift:DescribeTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [elasticloadbalancing:AddTags, elasticloadbalancing:DescribeTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [cloudfront:TagResource, cloudfront:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [route53:ChangeTagsForResource, route53:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [apigateway:PUT, apigateway:POST, apigateway:GET]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [sqs:TagQueue, sqs:ListQueueTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [sns:TagResource, sns:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [kinesis:AddTagsToStream, kinesis:ListTagsForStream]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [firehose:TagDeliveryStream, firehose:ListTagsForDeliveryStream]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [kafka:TagResource, kafka:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [kms:TagResource, kms:ListResourceTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [secretsmanager:TagResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [wafv2:TagResource, wafv2:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [elasticfilesystem:TagResource, elasticfilesystem:CreateTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [fsx:TagResource, fsx:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [codebuild:UpdateProject, codebuild:BatchGetProjects]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [codepipeline:TagResource, codepipeline:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [glue:TagResource, glue:GetTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [es:AddTags, opensearch:AddTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [elasticmapreduce:AddTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [sagemaker:AddTags, sagemaker:ListTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action:
+                  - cloudformation:UpdateStack
+                  - cloudformation:DescribeStacks
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [ssm:AddTagsToResource, ssm:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [iam:TagRole, iam:TagUser, iam:TagPolicy]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [batch:TagResource, batch:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [states:TagResource, states:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [appsync:TagResource, appsync:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [ecr:TagResource, ecr:ListTagsForResource]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [backup:TagResource, backup:ListTags]
+                Resource: "*"
+
+              - Effect: Allow
+                Action: [tag:TagResources, tag:GetResources]
+                Resource: "*"
+
+      Tags:
+        - Key: Project
+          Value: !Ref Project
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ── Lambda Function ────────────────────────────────────────────────────────
+
+  UpdateTrackerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "finops-update-tracker-${Environment}"
+      Description: "Updates UpdatedBy and UpdatedOn tags when resources are modified"
+      Runtime: python3.12
+      Handler: update_tracker.lambda_handler
+      Role: !GetAtt UpdateTrackerRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref DeploymentBucket
+        S3Key: !Ref LambdaS3Key
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          PROJECT:     FinOpsAutomation
+      Tags:
+        - Key: Project
+          Value: !Ref Project
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Phase
+          Value: "2"
+
+  # ── CloudWatch Log Group ───────────────────────────────────────────────────
+
+  UpdateTrackerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/finops-update-tracker-${Environment}"
+      RetentionInDays: 30
+
+  # ── Lambda Permissions (one per rule) ─────────────────────────────────────
+
+  UpdateTrackerPermission1:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt UpdateTrackerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt UpdateTrackingRule1.Arn
+
+  UpdateTrackerPermission2:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt UpdateTrackerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt UpdateTrackingRule2.Arn
+
+  UpdateTrackerPermission3:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt UpdateTrackerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt UpdateTrackingRule3.Arn
+
+  # ── EventBridge Rule 1: Compute + Storage + Database ──────────────────────
+
+  UpdateTrackingRule1:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "finops-update-tracking-1-${Environment}"
+      Description: "Update tracking - Compute, Storage, Database"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.ec2
+          - aws.s3
+          - aws.rds
+          - aws.dynamodb
+          - aws.lambda
+          - aws.ecs
+          - aws.eks
+          - aws.elasticache
+          - aws.redshift
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventName:
+            - StartInstances
+            - StopInstances
+            - RebootInstances
+            - TerminateInstances
+            - ModifyInstanceAttribute
+            - ModifyVolume
+            - ModifyVolumeAttribute
+            - AuthorizeSecurityGroupIngress
+            - AuthorizeSecurityGroupEgress
+            - RevokeSecurityGroupIngress
+            - RevokeSecurityGroupEgress
+            - ModifyVpcAttribute
+            - ModifySubnetAttribute
+            - ModifyTransitGateway
+            - ModifyLaunchTemplate
+            - PutBucketPolicy
+            - PutBucketVersioning
+            - PutBucketEncryption
+            - PutBucketAcl
+            - PutBucketLifecycleConfiguration
+            - PutPublicAccessBlock
+            - ModifyDBInstance
+            - RebootDBInstance
+            - StartDBInstance
+            - StopDBInstance
+            - ModifyDBCluster
+            - RebootDBCluster
+            - UpdateTable
+            - UpdateTimeToLive
+            - UpdateFunctionCode20150331v2
+            - UpdateFunctionConfiguration20150331v2
+            - UpdateCluster
+            - UpdateService
+            - UpdateClusterConfig
+            - UpdateClusterVersion
+            - UpdateNodegroupConfig
+            - ModifyCacheCluster
+            - ModifyReplicationGroup
+            - ModifyCluster
+            - RebootCluster
+            - ResizeCluster
+          errorCode:
+            - exists: false
+      Targets:
+        - Arn: !GetAtt UpdateTrackerFunction.Arn
+          Id: UpdateTrackerTarget1
+
+  # ── EventBridge Rule 2: Networking + Messaging + Security ─────────────────
+
+  UpdateTrackingRule2:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "finops-update-tracking-2-${Environment}"
+      Description: "Update tracking - Networking, Messaging, Security"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.elasticloadbalancing
+          - aws.cloudfront
+          - aws.route53
+          - aws.apigateway
+          - aws.sqs
+          - aws.sns
+          - aws.kinesis
+          - aws.firehose
+          - aws.kafka
+          - aws.kms
+          - aws.secretsmanager
+          - aws.wafv2
+          - aws.elasticfilesystem
+          - aws.fsx
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventName:
+            - ModifyLoadBalancerAttributes
+            - SetSecurityGroups
+            - SetSubnets
+            - ModifyTargetGroup
+            - ModifyTargetGroupAttributes
+            - UpdateDistribution
+            - UpdateHostedZoneComment
+            - ChangeResourceRecordSets
+            - UpdateRestApi
+            - UpdateApi
+            - UpdateStage
+            - SetQueueAttributes
+            - SetTopicAttributes
+            - SetSubscriptionAttributes
+            - UpdateStream
+            - IncreaseStreamRetentionPeriod
+            - DecreaseStreamRetentionPeriod
+            - UpdateShardCount
+            - UpdateDeliveryStream
+            - UpdateBrokerCount
+            - UpdateBrokerStorage
+            - UpdateClusterConfiguration
+            - EnableKey
+            - DisableKey
+            - UpdateKeyDescription
+            - EnableKeyRotation
+            - PutKeyPolicy
+            - UpdateSecret
+            - RotateSecret
+            - PutSecretValue
+            - UpdateWebACL
+            - UpdateIPSet
+            - UpdateRuleGroup
+            - UpdateFileSystem
+            - PutLifecycleConfiguration
+          errorCode:
+            - exists: false
+      Targets:
+        - Arn: !GetAtt UpdateTrackerFunction.Arn
+          Id: UpdateTrackerTarget2
+
+  # ── EventBridge Rule 3: Analytics + DevOps + ML + Management ─────────────
+
+  UpdateTrackingRule3:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "finops-update-tracking-3-${Environment}"
+      Description: "Update tracking - Analytics, DevOps, ML, Management"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.codebuild
+          - aws.codepipeline
+          - aws.glue
+          - aws.es
+          - aws.elasticmapreduce
+          - aws.sagemaker
+          - aws.cloudformation
+          - aws.ssm
+          - aws.iam
+          - aws.batch
+          - aws.states
+          - aws.appsync
+          - aws.ecr
+          - aws.backup
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventName:
+            - UpdateProject
+            - UpdatePipeline
+            - UpdateJob
+            - UpdateCrawler
+            - UpdateDatabase
+            - UpdateDomainConfig
+            - AddInstanceFleet
+            - AddInstanceGroups
+            - UpdateNotebookInstance
+            - UpdateEndpoint
+            - UpdateEndpointWeightsAndCapacities
+            - UpdateTrainingJob
+            - UpdateStack
+            - UpdateStackSet
+            - LabelParameterVersion
+            - PutParameter
+            - UpdateRole
+            - AttachRolePolicy
+            - DetachRolePolicy
+            - PutRolePolicy
+            - UpdateUser
+            - AttachUserPolicy
+            - DetachUserPolicy
+            - UpdateComputeEnvironment
+            - UpdateJobQueue
+            - UpdateStateMachine
+            - UpdateGraphqlApi
+            - PutImageScanningConfiguration
+            - PutImageTagMutability
+            - SetRepositoryPolicy
+            - UpdateBackupPlan
+            - UpdateRecoveryPointLifecycle
+          errorCode:
+            - exists: false
+      Targets:
+        - Arn: !GetAtt UpdateTrackerFunction.Arn
+          Id: UpdateTrackerTarget3
+
+Outputs:
+
+  LambdaFunctionArn:
+    Description: Update Tracker Lambda ARN
+    Value: !GetAtt UpdateTrackerFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaArn"
+
+  EventBridgeRule1Arn:
+    Description: EventBridge Rule 1 ARN (Compute/Storage/Database)
+    Value: !GetAtt UpdateTrackingRule1.Arn
+
+  EventBridgeRule2Arn:
+    Description: EventBridge Rule 2 ARN (Networking/Messaging/Security)
+    Value: !GetAtt UpdateTrackingRule2.Arn
+
+  EventBridgeRule3Arn:
+    Description: EventBridge Rule 3 ARN (Analytics/DevOps/ML/Management)
+    Value: !GetAtt UpdateTrackingRule3.Arn
+
+  IAMRoleArn:
+    Description: IAM Role ARN
+    Value: !GetAtt UpdateTrackerRole.Arn
