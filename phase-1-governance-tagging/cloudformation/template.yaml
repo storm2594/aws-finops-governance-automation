@@ -1,0 +1,618 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  Phase 1 - Governance Tagging Automation.
+  Auto-tags all newly created AWS resources with CreatedBy, CreatedOn,
+  Environment, Project, and OwnerTeam via CloudTrail + EventBridge + Lambda.
+
+Parameters:
+
+  Environment:
+    Type: String
+    Default: dev
+
+  Project:
+    Type: String
+    Default: FinOpsAutomation
+
+  OwnerTeam:
+    Type: String
+    Default: DevOps
+
+  DeploymentBucket:
+    Type: String
+    Description: S3 bucket containing the Lambda zip package
+
+  LambdaS3Key:
+    Type: String
+    Default: phase-1/governance_tagger.zip
+
+Resources:
+
+  # ── IAM Role ───────────────────────────────────────────────────────────────
+
+  GovernanceTaggerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "finops-governance-tagger-role-${Environment}"
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+      Policies:
+        - PolicyName: GovernanceTaggingPolicy
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+
+              # STS — needed to resolve account ID for ARN construction
+              - Effect: Allow
+                Action: sts:GetCallerIdentity
+                Resource: "*"
+
+              # EC2 tagging
+              - Effect: Allow
+                Action:
+                  - ec2:CreateTags
+                  - ec2:DescribeTags
+                Resource: "*"
+
+              # S3 tagging
+              - Effect: Allow
+                Action:
+                  - s3:PutBucketTagging
+                  - s3:GetBucketTagging
+                Resource: "*"
+
+              # RDS / Aurora / DocumentDB / Neptune tagging
+              - Effect: Allow
+                Action:
+                  - rds:AddTagsToResource
+                  - rds:ListTagsForResource
+                  - rds:DescribeDBInstances
+                  - rds:DescribeDBClusters
+                Resource: "*"
+
+              # DynamoDB tagging
+              - Effect: Allow
+                Action:
+                  - dynamodb:TagResource
+                  - dynamodb:ListTagsOfResource
+                Resource: "*"
+
+              # Lambda tagging
+              - Effect: Allow
+                Action:
+                  - lambda:TagResource
+                  - lambda:ListTags
+                Resource: "*"
+
+              # ECS tagging
+              - Effect: Allow
+                Action:
+                  - ecs:TagResource
+                  - ecs:ListTagsForResource
+                Resource: "*"
+
+              # EKS tagging
+              - Effect: Allow
+                Action:
+                  - eks:TagResource
+                  - eks:ListTagsForResource
+                Resource: "*"
+
+              # ElastiCache tagging
+              - Effect: Allow
+                Action:
+                  - elasticache:AddTagsToResource
+                  - elasticache:ListTagsForResource
+                Resource: "*"
+
+              # Redshift tagging
+              - Effect: Allow
+                Action:
+                  - redshift:CreateTags
+                  - redshift:DescribeTags
+                Resource: "*"
+
+              # ELB / ALB / NLB tagging
+              - Effect: Allow
+                Action:
+                  - elasticloadbalancing:AddTags
+                  - elasticloadbalancing:DescribeTags
+                Resource: "*"
+
+              # CloudFront tagging
+              - Effect: Allow
+                Action:
+                  - cloudfront:TagResource
+                  - cloudfront:ListTagsForResource
+                Resource: "*"
+
+              # Route 53 tagging
+              - Effect: Allow
+                Action:
+                  - route53:ChangeTagsForResource
+                  - route53:ListTagsForResource
+                Resource: "*"
+
+              # API Gateway tagging
+              - Effect: Allow
+                Action:
+                  - apigateway:PUT
+                  - apigateway:POST
+                  - apigateway:GET
+                Resource: "*"
+
+              # SQS tagging
+              - Effect: Allow
+                Action:
+                  - sqs:TagQueue
+                  - sqs:ListQueueTags
+                Resource: "*"
+
+              # SNS tagging
+              - Effect: Allow
+                Action:
+                  - sns:TagResource
+                  - sns:ListTagsForResource
+                Resource: "*"
+
+              # Kinesis tagging
+              - Effect: Allow
+                Action:
+                  - kinesis:AddTagsToStream
+                  - kinesis:ListTagsForStream
+                Resource: "*"
+
+              # Firehose tagging
+              - Effect: Allow
+                Action:
+                  - firehose:TagDeliveryStream
+                  - firehose:ListTagsForDeliveryStream
+                Resource: "*"
+
+              # MSK tagging
+              - Effect: Allow
+                Action:
+                  - kafka:TagResource
+                  - kafka:ListTagsForResource
+                Resource: "*"
+
+              # EventBridge tagging
+              - Effect: Allow
+                Action:
+                  - events:TagResource
+                  - events:ListTagsForResource
+                Resource: "*"
+
+              # KMS tagging
+              - Effect: Allow
+                Action:
+                  - kms:TagResource
+                  - kms:ListResourceTags
+                Resource: "*"
+
+              # Secrets Manager tagging
+              - Effect: Allow
+                Action:
+                  - secretsmanager:TagResource
+                  - secretsmanager:ListSecretVersionIds
+                Resource: "*"
+
+              # WAFv2 tagging
+              - Effect: Allow
+                Action:
+                  - wafv2:TagResource
+                  - wafv2:ListTagsForResource
+                Resource: "*"
+
+              # EFS tagging
+              - Effect: Allow
+                Action:
+                  - elasticfilesystem:TagResource
+                  - elasticfilesystem:CreateTags
+                  - elasticfilesystem:DescribeTags
+                Resource: "*"
+
+              # FSx tagging
+              - Effect: Allow
+                Action:
+                  - fsx:TagResource
+                  - fsx:ListTagsForResource
+                Resource: "*"
+
+              # CodeBuild tagging
+              - Effect: Allow
+                Action:
+                  - codebuild:UpdateProject
+                  - codebuild:BatchGetProjects
+                Resource: "*"
+
+              # CodePipeline tagging
+              - Effect: Allow
+                Action:
+                  - codepipeline:TagResource
+                  - codepipeline:ListTagsForResource
+                Resource: "*"
+
+              # Glue tagging
+              - Effect: Allow
+                Action:
+                  - glue:TagResource
+                  - glue:GetTags
+                Resource: "*"
+
+              # Athena tagging
+              - Effect: Allow
+                Action:
+                  - athena:TagResource
+                  - athena:ListTagsForResource
+                Resource: "*"
+
+              # OpenSearch tagging
+              - Effect: Allow
+                Action:
+                  - es:AddTags
+                  - es:ListTags
+                  - opensearch:AddTags
+                  - opensearch:ListTags
+                Resource: "*"
+
+              # EMR tagging
+              - Effect: Allow
+                Action:
+                  - elasticmapreduce:AddTags
+                  - elasticmapreduce:DescribeCluster
+                Resource: "*"
+
+              # SageMaker tagging
+              - Effect: Allow
+                Action:
+                  - sagemaker:AddTags
+                  - sagemaker:ListTags
+                Resource: "*"
+
+              # CloudFormation tagging
+              - Effect: Allow
+                Action:
+                  - cloudformation:UpdateStack
+                  - cloudformation:DescribeStacks
+                Resource: "*"
+
+              # SSM tagging
+              - Effect: Allow
+                Action:
+                  - ssm:AddTagsToResource
+                  - ssm:ListTagsForResource
+                Resource: "*"
+
+              # IAM tagging
+              - Effect: Allow
+                Action:
+                  - iam:TagRole
+                  - iam:TagUser
+                  - iam:TagPolicy
+                  - iam:ListRoleTags
+                  - iam:ListUserTags
+                Resource: "*"
+
+              # Batch tagging
+              - Effect: Allow
+                Action:
+                  - batch:TagResource
+                  - batch:ListTagsForResource
+                Resource: "*"
+
+              # Step Functions tagging
+              - Effect: Allow
+                Action:
+                  - states:TagResource
+                  - states:ListTagsForResource
+                Resource: "*"
+
+              # AppSync tagging
+              - Effect: Allow
+                Action:
+                  - appsync:TagResource
+                  - appsync:ListTagsForResource
+                Resource: "*"
+
+              # ECR tagging
+              - Effect: Allow
+                Action:
+                  - ecr:TagResource
+                  - ecr:ListTagsForResource
+                Resource: "*"
+
+              # Backup tagging
+              - Effect: Allow
+                Action:
+                  - backup:TagResource
+                  - backup:ListTags
+                Resource: "*"
+
+              # Resource Groups Tagging API (fallback)
+              - Effect: Allow
+                Action:
+                  - tag:TagResources
+                  - tag:GetResources
+                Resource: "*"
+
+      Tags:
+        - Key: Project
+          Value: !Ref Project
+        - Key: Environment
+          Value: !Ref Environment
+
+  # ── Lambda Function ────────────────────────────────────────────────────────
+
+  GovernanceTaggerFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      FunctionName: !Sub "finops-governance-tagger-${Environment}"
+      Description: "Auto-tags newly created AWS resources with governance metadata"
+      Runtime: python3.12
+      Handler: governance_tagger.lambda_handler
+      Role: !GetAtt GovernanceTaggerRole.Arn
+      Timeout: 60
+      MemorySize: 256
+      Code:
+        S3Bucket: !Ref DeploymentBucket
+        S3Key: !Ref LambdaS3Key
+      Environment:
+        Variables:
+          ENVIRONMENT: !Ref Environment
+          PROJECT:     !Ref Project
+          OWNER_TEAM:  !Ref OwnerTeam
+      Tags:
+        - Key: Project
+          Value: !Ref Project
+        - Key: Environment
+          Value: !Ref Environment
+        - Key: Phase
+          Value: "1"
+
+  # ── CloudWatch Log Group ───────────────────────────────────────────────────
+
+  GovernanceTaggerLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/finops-governance-tagger-${Environment}"
+      RetentionInDays: 30
+
+  # ── Lambda Permissions (one per rule) ─────────────────────────────────────
+
+  GovernanceTaggerPermission1:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt GovernanceTaggerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt GovernanceTaggingRule1.Arn
+
+  GovernanceTaggerPermission2:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt GovernanceTaggerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt GovernanceTaggingRule2.Arn
+
+  GovernanceTaggerPermission3:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !GetAtt GovernanceTaggerFunction.Arn
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt GovernanceTaggingRule3.Arn
+
+  # ── EventBridge Rule 1: Compute + Storage + Database ──────────────────────
+  # Covers: EC2, S3, RDS, DynamoDB, Lambda, ECS, EKS, ElastiCache, Redshift
+
+  GovernanceTaggingRule1:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "finops-governance-tagging-1-${Environment}"
+      Description: "Governance tagging - Compute, Storage, Database"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.ec2
+          - aws.s3
+          - aws.rds
+          - aws.dynamodb
+          - aws.lambda
+          - aws.ecs
+          - aws.eks
+          - aws.elasticache
+          - aws.redshift
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventName:
+            - RunInstances
+            - CreateVolume
+            - CreateSecurityGroup
+            - CreateVpc
+            - CreateSubnet
+            - CreateInternetGateway
+            - CreateRouteTable
+            - CreateNatGateway
+            - CreateVpcEndpoint
+            - CreateTransitGateway
+            - AllocateAddress
+            - CreateImage
+            - CreateSnapshot
+            - CreateKeyPair
+            - CreateLaunchTemplate
+            - CreateBucket
+            - CreateDBInstance
+            - CreateDBCluster
+            - CreateDBSubnetGroup
+            - CreateDBParameterGroup
+            - CreateDBSnapshot
+            - CreateDBClusterSnapshot
+            - CreateTable
+            - CreateBackup
+            - CreateFunction20150331
+            - CreateCluster
+            - CreateService
+            - RegisterTaskDefinition
+            - CreateNodegroup
+            - CreateFargateProfile
+            - CreateCacheCluster
+            - CreateReplicationGroup
+          errorCode:
+            - exists: false
+      Targets:
+        - Arn: !GetAtt GovernanceTaggerFunction.Arn
+          Id: GovernanceTaggerTarget1
+
+  # ── EventBridge Rule 2: Networking + Messaging + Security ─────────────────
+  # Covers: ELB, CloudFront, Route53, API Gateway, SQS, SNS,
+  #         Kinesis, Firehose, MSK, EventBridge, KMS, Secrets Manager, WAF
+
+  GovernanceTaggingRule2:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "finops-governance-tagging-2-${Environment}"
+      Description: "Governance tagging - Networking, Messaging, Security"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.elasticloadbalancing
+          - aws.cloudfront
+          - aws.route53
+          - aws.apigateway
+          - aws.sqs
+          - aws.sns
+          - aws.kinesis
+          - aws.firehose
+          - aws.kafka
+          - aws.events
+          - aws.kms
+          - aws.secretsmanager
+          - aws.wafv2
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventName:
+            - CreateLoadBalancer
+            - CreateTargetGroup
+            - CreateDistribution
+            - CreateDistributionWithTags
+            - CreateHostedZone
+            - CreateRestApi
+            - CreateApi
+            - CreateQueue
+            - CreateTopic
+            - CreateStream
+            - CreateDeliveryStream
+            - CreateClusterV2
+            - CreateEventBus
+            - CreateRule
+            - CreateKey
+            - CreateSecret
+            - CreateWebACL
+            - CreateIPSet
+            - CreateRuleGroup
+          errorCode:
+            - exists: false
+      Targets:
+        - Arn: !GetAtt GovernanceTaggerFunction.Arn
+          Id: GovernanceTaggerTarget2
+
+  # ── EventBridge Rule 3: Analytics + DevOps + ML + Management ─────────────
+  # Covers: EFS, FSx, CodeBuild, CodePipeline, Glue, Athena,
+  #         OpenSearch, EMR, SageMaker, CloudFormation, SSM,
+  #         IAM, Batch, Step Functions, AppSync, ECR, Backup
+
+  GovernanceTaggingRule3:
+    Type: AWS::Events::Rule
+    Properties:
+      Name: !Sub "finops-governance-tagging-3-${Environment}"
+      Description: "Governance tagging - Analytics, DevOps, ML, Management"
+      State: ENABLED
+      EventPattern:
+        source:
+          - aws.elasticfilesystem
+          - aws.fsx
+          - aws.codebuild
+          - aws.codepipeline
+          - aws.glue
+          - aws.athena
+          - aws.es
+          - aws.elasticmapreduce
+          - aws.sagemaker
+          - aws.cloudformation
+          - aws.ssm
+          - aws.iam
+          - aws.batch
+          - aws.states
+          - aws.appsync
+          - aws.ecr
+          - aws.backup
+        detail-type:
+          - AWS API Call via CloudTrail
+        detail:
+          eventName:
+            - CreateFileSystem
+            - CreateProject
+            - CreatePipeline
+            - CreateDatabase
+            - CreateJob
+            - CreateCrawler
+            - CreateWorkGroup
+            - CreateDomain
+            - RunJobFlow
+            - CreateNotebookInstance
+            - CreateEndpoint
+            - CreateModel
+            - CreateTrainingJob
+            - CreateStack
+            - PutParameter
+            - CreateRole
+            - CreateUser
+            - CreatePolicy
+            - CreateComputeEnvironment
+            - CreateJobQueue
+            - RegisterJobDefinition
+            - CreateStateMachine
+            - CreateGraphqlApi
+            - CreateRepository
+            - CreateBackupPlan
+            - CreateBackupVault
+          errorCode:
+            - exists: false
+      Targets:
+        - Arn: !GetAtt GovernanceTaggerFunction.Arn
+          Id: GovernanceTaggerTarget3
+
+Outputs:
+
+  LambdaFunctionArn:
+    Description: Governance Tagger Lambda ARN
+    Value: !GetAtt GovernanceTaggerFunction.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-LambdaArn"
+
+  EventBridgeRule1Arn:
+    Description: EventBridge Rule 1 ARN (Compute/Storage/Database)
+    Value: !GetAtt GovernanceTaggingRule1.Arn
+
+  EventBridgeRule2Arn:
+    Description: EventBridge Rule 2 ARN (Networking/Messaging/Security)
+    Value: !GetAtt GovernanceTaggingRule2.Arn
+
+  EventBridgeRule3Arn:
+    Description: EventBridge Rule 3 ARN (Analytics/DevOps/ML/Management)
+    Value: !GetAtt GovernanceTaggingRule3.Arn
+
+  IAMRoleArn:
+    Description: IAM Role ARN
+    Value: !GetAtt GovernanceTaggerRole.Arn
